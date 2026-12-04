@@ -143,16 +143,19 @@ public class ChargingControlController extends LineageHealthFeature {
                 mDefaultMode);
     }
 
-    public boolean setMode(int mode) {
+    public synchronized boolean setMode(int mode) {
         if (mode < MODE_NONE || mode > MODE_LIMIT) {
             return false;
         }
 
-        mCurrentProvider = getProviderForMode(mode);
-
-        if (mCurrentProvider == null) {
+        ChargingControlProvider nextProvider = getProviderForMode(mode);
+        if (nextProvider == null) {
             return false;
         }
+        if (mCurrentProvider != null && mCurrentProvider != nextProvider) {
+            mCurrentProvider.disable();
+        }
+        mCurrentProvider = nextProvider;
 
         putInt(LineageSettings.System.CHARGING_CONTROL_MODE, mode);
         return true;
@@ -286,13 +289,16 @@ public class ChargingControlController extends LineageHealthFeature {
 
     public boolean isChargingModeSupported(int mode) {
         try {
-            return isSupported() && (mChargingControl.getSupportedMode() & mode) != 0;
+            IChargingControl control = IChargingControl.Stub.asInterface(ServiceManager.checkService(
+                    IChargingControl.DESCRIPTOR + "/default"));
+            return control != null && (control.getSupportedMode() & mode) != 0;
         } catch (RemoteException e) {
-            throw new RuntimeException(e);
+            Log.e(TAG, "Failed to read charging control capabilities", e);
+            return false;
         }
     }
 
-    protected void resetInternalState() {
+    protected synchronized void resetInternalState() {
         if (mCurrentProvider == null) {
             return;
         }
@@ -303,7 +309,7 @@ public class ChargingControlController extends LineageHealthFeature {
         mCurrentProvider.reset();
     }
 
-    protected void setChargingCancelledOnce() {
+    protected synchronized void setChargingCancelledOnce() {
         if (mCurrentProvider == null) {
             return;
         }
@@ -376,14 +382,12 @@ public class ChargingControlController extends LineageHealthFeature {
             AlarmManager m = mContext.getSystemService(AlarmManager.class);
             if (m == null) {
                 Log.e(TAG, "Failed to get alarm service!");
-                mChargingNotification.cancel();
                 return null;
             }
             AlarmManager.AlarmClockInfo alarmClockInfo = m.getNextAlarmClock();
             if (alarmClockInfo == null) {
                 // We didn't find an alarm. Clear waiting flags because we can't predict anyway
                 Log.w(TAG, "No alarm found, auto charging control has no effect");
-                mChargingNotification.cancel();
                 return null;
             }
             targetTime = alarmClockInfo.getTriggerTime();
@@ -418,7 +422,7 @@ public class ChargingControlController extends LineageHealthFeature {
         return new ChargeTime(startTime, targetTime);
     }
 
-    protected void updateChargeControl() {
+    protected synchronized void updateChargeControl() {
         if (mCurrentProvider == null) {
             return;
         }
@@ -442,7 +446,10 @@ public class ChargingControlController extends LineageHealthFeature {
             }
         } else {
             ChargeTime chargeTime = getChargeTime();
-            if (chargeTime != null) {
+            if (chargeTime == null) {
+                mCurrentProvider.reset();
+                mChargingNotification.cancel();
+            } else {
                 if (mCurrentProvider.update(mBatteryPct, chargeTime.getStartTime(),
                         chargeTime.getTargetTime(), mode)) {
                     mChargingNotification.post(chargeTime.getTargetTime(),
@@ -489,7 +496,7 @@ public class ChargingControlController extends LineageHealthFeature {
         return mCurrentProvider.isChargingControlModeSupported(mode);
     }
 
-    private void handleSettingChange() {
+    private synchronized void handleSettingChange() {
         int mode = getMode();
 
         if (mIsEnabled != isEnabled()) {
@@ -561,8 +568,10 @@ public class ChargingControlController extends LineageHealthFeature {
     private class LineageHealthBatteryBroadcastReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            updateBatteryInfo(intent);
-            updateChargeControl();
+            synchronized (ChargingControlController.this) {
+                updateBatteryInfo(intent);
+                updateChargeControl();
+            }
         }
     }
 
