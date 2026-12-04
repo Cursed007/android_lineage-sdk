@@ -148,6 +148,10 @@ public abstract class ChargingControlProvider {
      */
     public abstract boolean isChargingControlModeSupported(int mode);
 
+    protected IChargingControl getChargingControl() {
+        return mChargingControl;
+    }
+
     /**
      * Whether the HAL supports the mode or modes
      *
@@ -156,9 +160,11 @@ public abstract class ChargingControlProvider {
      */
     public final boolean isHALModeSupported(int mode) {
         try {
-            Log.i(TAG, "isSupported mode called, param: " + mode + ", supported: "
-                    + mChargingControl.getSupportedMode());
-            return (mChargingControl.getSupportedMode() & mode) == mode;
+            IChargingControl control = getChargingControl();
+            if (control == null) return false;
+            int supported = control.getSupportedMode();
+            Log.i(TAG, "isSupported mode called, param: " + mode + ", supported: " + supported);
+            return (supported & mode) == mode;
         } catch (RemoteException e) {
             Log.e(TAG, "Unable to get supported mode from HAL!", e);
             return false;
